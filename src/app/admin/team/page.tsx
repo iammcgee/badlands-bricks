@@ -6,11 +6,16 @@ import {
   resetUserPasswordAction,
   setStaffRoleAction,
 } from "@/app/admin/actions";
+import { AdminMembershipBank } from "@/components/AdminMembershipBank";
 import { getAdminAccess } from "@/lib/admin";
 import {
   countFoundingMembers,
   getFoundingMemberLimit,
 } from "@/lib/founding-members";
+import {
+  getMembershipBank,
+  membershipBillingLabel,
+} from "@/lib/membership-bank";
 import { canRemoveAdmins } from "@/lib/owner";
 import { PLAN_ACCESS_STATUSES } from "@/lib/plan";
 import { prisma } from "@/lib/prisma";
@@ -73,6 +78,7 @@ export default async function AdminTeamPage({
     totalVisitors,
     visitorsToday,
     visitorsLast7Days,
+    bank,
   ] = await Promise.all([
     prisma.user.findMany({
       where: { role: { in: ["admin", "reviewer"] } },
@@ -120,6 +126,7 @@ export default async function AdminTeamPage({
     prisma.siteVisitor.count({
       where: { firstSeenAt: { gte: weekAgo } },
     }),
+    access.role === "admin" ? getMembershipBank() : Promise.resolve(null),
   ]);
 
   const foundingLimit = getFoundingMemberLimit();
@@ -252,6 +259,8 @@ export default async function AdminTeamPage({
           </p>
         </Link>
       </section>
+
+      {bank ? <AdminMembershipBank bank={bank} /> : null}
 
       <section className="border border-green-400/30 bg-green-400/5 p-5">
         <div className="flex flex-wrap items-end justify-between gap-3">
@@ -598,9 +607,9 @@ export default async function AdminTeamPage({
               <tbody>
                 {sortedAccounts.map((user) => {
                   const live = liveByUserId.has(user.id);
-                  const member =
-                    user.planSubscription &&
-                    PLAN_ACCESS_STATUSES.has(user.planSubscription.status);
+                  const billing = user.planSubscription
+                    ? membershipBillingLabel(user.planSubscription)
+                    : null;
                   return (
                     <tr
                       key={user.id}
@@ -628,9 +637,19 @@ export default async function AdminTeamPage({
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex flex-wrap gap-1.5">
-                          {member ? (
-                            <span className="bg-brand-orange/15 px-2 py-0.5 text-[10px] font-bold tracking-[0.1em] text-brand-orange">
-                              MEMBER
+                          {billing ? (
+                            <span
+                              className={`px-2 py-0.5 text-[10px] font-bold tracking-[0.1em] ${
+                                billing === "PAYING"
+                                  ? "bg-green-400/15 text-green-400"
+                                  : billing === "BEHIND"
+                                    ? "bg-red-400/15 text-red-300"
+                                    : billing === "CANCELING"
+                                      ? "bg-amber-300/15 text-amber-200"
+                                      : "bg-brand-orange/15 text-brand-orange"
+                              }`}
+                            >
+                              {billing}
                             </span>
                           ) : null}
                           {user.foundingMemberNumber != null ? (
@@ -638,7 +657,8 @@ export default async function AdminTeamPage({
                               FOUNDING #{user.foundingMemberNumber}
                             </span>
                           ) : null}
-                          {!member && user.foundingMemberNumber == null ? (
+                          {!user.planSubscription &&
+                          user.foundingMemberNumber == null ? (
                             <span className="text-xs text-white/35">—</span>
                           ) : null}
                         </div>
