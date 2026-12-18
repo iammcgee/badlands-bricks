@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type Stripe from "stripe";
 import { createDownloadTokensForOrder } from "@/lib/downloads";
+import { recordMembershipPayment } from "@/lib/membership-bank";
 import {
   syncPlanSubscriptionByStripeId,
   upsertPlanSubscriptionFromStripe,
@@ -91,6 +92,10 @@ export async function POST(request: Request) {
       case "customer.subscription.updated":
       case "customer.subscription.deleted": {
         await syncPlanSubscriptionByStripeId(event.data.object);
+        break;
+      }
+      case "invoice.paid": {
+        await recordMembershipPayment(event.data.object);
         break;
       }
       default:

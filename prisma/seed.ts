@@ -290,7 +290,11 @@ async function restoreCommunityBeeBuggy() {
 }
 
 /** Official Badlands Bricks videos for shop listings that lost their YouTube URL. */
-const SHOP_YOUTUBE_VIDEOS = [
+const SHOP_YOUTUBE_VIDEOS: {
+  label: string;
+  url: string;
+  where: Prisma.ProductWhereInput;
+}[] = [
   {
     label: "Bee Buggy",
     url: "https://www.youtube.com/watch?v=C-92zxkerzQ",
@@ -324,7 +328,7 @@ const SHOP_YOUTUBE_VIDEOS = [
       ],
     },
   },
-] as const;
+];
 
 async function restoreShopYoutubeLinks() {
   for (const video of SHOP_YOUTUBE_VIDEOS) {

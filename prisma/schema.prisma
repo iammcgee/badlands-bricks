@@ -27,6 +27,7 @@ model User {
   reviewedSubmissions MocSubmission[]   @relation("MocReviewer")
   reviewNotes         MocReviewNote[]
   planSubscription    PlanSubscription?
+  planPayments        PlanPayment[]
   passwordResetTokens PasswordResetToken[]
 }
 
@@ -177,6 +178,25 @@ model PlanSubscription {
   updatedAt            DateTime  @updatedAt
   user                 User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  @@index([stripeCustomerId])
+}
+
+/** A real Badlands Plan charge from Stripe. Trial months at $0 are not stored. */
+model PlanPayment {
+  id                   String   @id @default(cuid())
+  userId               String?
+  stripeInvoiceId      String   @unique
+  stripeSubscriptionId String?
+  stripeCustomerId     String?
+  customerEmail        String?
+  amountCents          Int
+  currency             String   @default("usd")
+  paidAt               DateTime
+  createdAt            DateTime @default(now())
+  user                 User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([paidAt])
   @@index([stripeCustomerId])
 }
 
