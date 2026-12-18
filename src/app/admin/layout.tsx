@@ -5,12 +5,13 @@ import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
 
-const links = [
+const links: { href: string; label: string; adminOnly?: boolean }[] = [
   { href: "/admin", label: "Overview" },
   { href: "/admin/mocs", label: "MOC Reviews" },
   { href: "/admin/products", label: "Build Catalog" },
   { href: "/admin/ops", label: "Under the Hood" },
   { href: "/admin/team", label: "Team" },
+  { href: "/admin/finances", label: "Finances", adminOnly: true },
 ];
 
 export default async function AdminLayout({
@@ -42,7 +43,9 @@ export default async function AdminLayout({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            {links.map((link) => (
+            {links
+              .filter((link) => !link.adminOnly || access.role === "admin")
+              .map((link) => (
               <Link
                 key={link.href}
                 href={link.href}
