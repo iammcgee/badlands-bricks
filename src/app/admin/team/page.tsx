@@ -21,6 +21,7 @@ import { PLAN_ACCESS_STATUSES } from "@/lib/plan";
 import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 30;
 export const metadata = { title: "Admin Team" };
 
 /** Same window as site online counter / overview. */
@@ -126,7 +127,12 @@ export default async function AdminTeamPage({
     prisma.siteVisitor.count({
       where: { firstSeenAt: { gte: weekAgo } },
     }),
-    access.role === "admin" ? getMembershipBank() : Promise.resolve(null),
+    access.role === "admin"
+      ? getMembershipBank().catch((error) => {
+          console.error("Membership bank failed", error);
+          return null;
+        })
+      : Promise.resolve(null),
   ]);
 
   const foundingLimit = getFoundingMemberLimit();
@@ -260,7 +266,16 @@ export default async function AdminTeamPage({
         </Link>
       </section>
 
-      {bank ? <AdminMembershipBank bank={bank} /> : null}
+      {access.role === "admin" ? (
+        bank ? (
+          <AdminMembershipBank bank={bank} />
+        ) : (
+          <p className="border border-white/15 px-4 py-4 text-sm text-white/60">
+            Membership bank could not load. Refresh the page. The rest of the
+            team list is still here.
+          </p>
+        )
+      ) : null}
 
       <section className="border border-green-400/30 bg-green-400/5 p-5">
         <div className="flex flex-wrap items-end justify-between gap-3">

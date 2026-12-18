@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type Stripe from "stripe";
 import { getPlanPriceCents } from "@/lib/plan";
 import { prisma } from "@/lib/prisma";
@@ -5,9 +6,13 @@ import { getStripe, isStripeConfigured } from "@/lib/stripe";
 
 const CHICAGO = "America/Chicago";
 const SYNC_GAP_MS = 60_000;
-const MAX_INVOICE_PAGES = 10;
+const STRIPE_TIMEOUT_MS = 5_000;
+const PLAN_PAYMENT_MIGRATION = "20261217220000_membership_payments";
+const PLAN_PAYMENT_CHECKSUM =
+  "bb7d353f2d93877b703dfe98d75d9c79f9005366364c1d7aeb21b0abca0b358c";
 
 let lastSyncAt = 0;
+let planPaymentsReady = false;
 
 export type MembershipSync = {
   configured: boolean;
@@ -222,6 +227,92 @@ async function resolvePayerUserId(input: {
   return null;
 }
 
+function isMissingPlanPaymentTable(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const code = "code" in error ? String(error.code) : "";
+  if (code === "P2021") return true;
+  const message = "message" in error ? String(error.message) : "";
+  return message.includes("PlanPayment") && message.includes("does not exist");
+}
+
+/** Create the payments table if the deploy migration did not apply. */
+export async function ensurePlanPaymentTable() {
+  if (planPaymentsReady) return;
+  try {
+    await prisma.planPayment.findFirst({ select: { id: true } });
+    planPaymentsReady = true;
+    return;
+  } catch (error) {
+    if (!isMissingPlanPaymentTable(error)) throw error;
+  }
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "PlanPayment" (
+      "id" TEXT NOT NULL,
+      "userId" TEXT,
+      "stripeInvoiceId" TEXT NOT NULL,
+      "stripeSubscriptionId" TEXT,
+      "stripeCustomerId" TEXT,
+      "customerEmail" TEXT,
+      "amountCents" INTEGER NOT NULL,
+      "currency" TEXT NOT NULL DEFAULT 'usd',
+      "paidAt" TIMESTAMP(3) NOT NULL,
+      "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "PlanPayment_pkey" PRIMARY KEY ("id")
+    )
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE UNIQUE INDEX IF NOT EXISTS "PlanPayment_stripeInvoiceId_key" ON "PlanPayment"("stripeInvoiceId")`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "PlanPayment_userId_idx" ON "PlanPayment"("userId")`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "PlanPayment_paidAt_idx" ON "PlanPayment"("paidAt")`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "PlanPayment_stripeCustomerId_idx" ON "PlanPayment"("stripeCustomerId")`,
+  );
+  try {
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "PlanPayment"
+      ADD CONSTRAINT "PlanPayment_userId_fkey"
+      FOREIGN KEY ("userId") REFERENCES "User"("id")
+      ON DELETE SET NULL ON UPDATE CASCADE
+    `);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (!message.includes("already exists")) throw error;
+  }
+
+  await prisma.$executeRaw`
+    INSERT INTO "_prisma_migrations" (
+      "id",
+      "checksum",
+      "finished_at",
+      "migration_name",
+      "logs",
+      "rolled_back_at",
+      "started_at",
+      "applied_steps_count"
+    )
+    SELECT
+      ${randomUUID()},
+      ${PLAN_PAYMENT_CHECKSUM},
+      NOW(),
+      ${PLAN_PAYMENT_MIGRATION},
+      NULL,
+      NULL,
+      NOW(),
+      1
+    WHERE NOT EXISTS (
+      SELECT 1 FROM "_prisma_migrations"
+      WHERE "migration_name" = ${PLAN_PAYMENT_MIGRATION}
+    )
+  `;
+  planPaymentsReady = true;
+}
+
 export async function syncMembershipPaymentsFromStripe(): Promise<MembershipSync> {
   if (!isStripeConfigured()) {
     return { configured: false, synced: false, imported: 0, error: false };
@@ -236,20 +327,14 @@ export async function syncMembershipPaymentsFromStripe(): Promise<MembershipSync
   }
 
   try {
+    const list = await stripe.invoices.list(
+      { status: "paid", limit: 30 },
+      { timeout: STRIPE_TIMEOUT_MS, maxNetworkRetries: 0 },
+    );
     let imported = 0;
-    let startingAfter: string | undefined;
-    for (let page = 0; page < MAX_INVOICE_PAGES; page += 1) {
-      const list = await stripe.invoices.list({
-        status: "paid",
-        limit: 100,
-        starting_after: startingAfter,
-      });
-      for (const invoice of list.data) {
-        const saved = await recordMembershipPayment(invoice);
-        if (saved) imported += 1;
-      }
-      if (!list.has_more || list.data.length === 0) break;
-      startingAfter = list.data[list.data.length - 1]?.id;
+    for (const invoice of list.data) {
+      const saved = await recordMembershipPayment(invoice);
+      if (saved) imported += 1;
     }
     lastSyncAt = Date.now();
     return { configured: true, synced: true, imported, error: false };
@@ -301,8 +386,16 @@ export async function loadMembershipBank(
   const priceCents = getPlanPriceCents();
   const paidOrders = { status: { in: ["paid", "fulfilled"] } };
 
-  const [payments, subscriptions, shopAll, shopMonth] = await Promise.all([
-    prisma.planPayment.findMany({
+  let payments: {
+    userId: string | null;
+    stripeCustomerId: string | null;
+    customerEmail: string | null;
+    amountCents: number;
+    currency: string;
+    paidAt: Date;
+  }[] = [];
+  try {
+    payments = await prisma.planPayment.findMany({
       select: {
         userId: true,
         stripeCustomerId: true,
@@ -311,7 +404,12 @@ export async function loadMembershipBank(
         currency: true,
         paidAt: true,
       },
-    }),
+    });
+  } catch (error) {
+    if (!isMissingPlanPaymentTable(error)) throw error;
+  }
+
+  const [subscriptions, shopAll, shopMonth] = await Promise.all([
     prisma.planSubscription.findMany({
       select: {
         userId: true,
@@ -459,7 +557,23 @@ export async function loadMembershipBank(
   };
 }
 
-export async function getMembershipBank(): Promise<MembershipBank> {
-  const sync = await syncMembershipPaymentsFromStripe();
-  return loadMembershipBank(sync);
+export async function getMembershipBank(): Promise<MembershipBank | null> {
+  try {
+    await ensurePlanPaymentTable();
+    const sync = await syncMembershipPaymentsFromStripe();
+    return await loadMembershipBank(sync);
+  } catch (error) {
+    console.error("Membership bank failed", error);
+    try {
+      return await loadMembershipBank({
+        configured: isStripeConfigured(),
+        synced: false,
+        imported: 0,
+        error: true,
+      });
+    } catch (fallbackError) {
+      console.error("Membership bank fallback failed", fallbackError);
+      return null;
+    }
+  }
 }
