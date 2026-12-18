@@ -1,3 +1,4 @@
+import Link from "next/link";
 import {
   chicagoMonthStart,
   formatChicagoDate,
@@ -44,7 +45,13 @@ export function AdminMembershipBank({ bank }: { bank: MembershipBank }) {
           Who is paying for a Badlands Plan, and how much membership money has
           come in. A free first month is not counted as money yet.
         </p>
-        <p className="mt-1 text-xs text-white/40">{syncNote}</p>
+        <p className="mt-1 text-xs text-white/40">
+          {syncNote} Exact Stripe totals, after fees, are on{" "}
+          <Link href="/admin/finances" className="text-brand-orange hover:underline">
+            Finances
+          </Link>
+          .
+        </p>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
